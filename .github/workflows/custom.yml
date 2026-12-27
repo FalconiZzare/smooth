@@ -29,12 +29,13 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - run: rustup update stable --no-self-update && rustup default stable
-      # On top of upstream's 0.6.0 come 0.6.0-rc.1, 0.6.0-rc.2 and so on. The number never starts over, also after a merge.
+      # On top of upstream's 0.6.0 come 0.6.0-rc.1, 0.6.0-rc.2 and so on. A new version of upstream starts at 1 again: 0.7.0-rc.1.
       - name: Number this build
         id: version
         run: |
           base=$(sed -n 's/^version = "\([0-9.]*\)"$/\1/p' Cargo.toml | head -1)
-          v="$base-rc.$GITHUB_RUN_NUMBER"
+          last=$(git tag --list "v$base-rc.*" | sed 's/.*-rc\.//' | grep -xE '[0-9]+' | sort -n | tail -1 || true)
+          v="$base-rc.$((${last:-0} + 1))"
           sed -i "0,/^version = \"$base\"/s//version = \"$v\"/" Cargo.toml
           cargo update --workspace
           echo "version=$v" >> "$GITHUB_OUTPUT"
