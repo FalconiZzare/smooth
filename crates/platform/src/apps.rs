@@ -241,6 +241,9 @@ pub fn icon(id: &str, px: i32) -> Option<Pixels> {
     if let Some(app) = id.strip_prefix(STEAM) {
         return steam_icon(app, px);
     }
+    if is_link(id) {
+        return link_icon(id, px);
+    }
     unsafe {
         let it = item(id).ok()?;
         if let Some(p) = drawn(&it, px) {
@@ -252,6 +255,33 @@ pub fn icon(id: &str, px: i32) -> Option<Pixels> {
         let _ = DeleteObject(b.into());
         p.map(image::trim)
     }
+}
+/// Whether an id stands for a page on the web.
+fn is_link(id: &str) -> bool {
+    let id = id.to_lowercase();
+    id.starts_with("http") || id.ends_with(".url")
+}
+/// Windows reads shortcuts to the web only on a thread that has COM to itself, unlike those that load all other pictures.
+/// One without an icon of its own gets that of the browser.
+fn link_icon(id: &str, px: i32) -> Option<Pixels> {
+    let id = id.to_string();
+    let look = move || {
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().ok()? };
+        // The file itself knows its icon; its entry in the list of apps may not.
+        let file = Some(behind(&id).0).filter(|t| t.to_lowercase().ends_with(".url"));
+        let own = [file.as_deref(), Some(&id)].into_iter().flatten().find_map(|i| drawn(&item(i).ok()?, px));
+        let p = own.or_else(|| drawn(&item(&browser()?).ok()?, px)).map(image::trim);
+        unsafe { CoUninitialize() };
+        p
+    };
+    std::thread::spawn(look).join().ok()?
+}
+/// The program that opens web pages.
+fn browser() -> Option<String> {
+    let mut out = [0u16; 1024];
+    let mut n = out.len() as u32;
+    unsafe { AssocQueryStringW(ASSOCF_NONE, ASSOCSTR_EXECUTABLE, w!("https"), w!("open"), Some(PWSTR(out.as_mut_ptr())), &mut n).ok().ok()? };
+    Some(crate::util::text(&out)).filter(|p| !p.is_empty())
 }
 /// Is there an icon in this program? Some only give one to their windows.
 pub fn has_icon(exe: &str) -> bool {
@@ -568,6 +598,7 @@ mod tests {
     #[test]
     fn pages_are_told_from_programs() {
         assert!(is_page(r"C:\S\ConfigurationPage.url", "") && is_page("x", "https://a.b/c") && is_page("x", r"C:\A\Manual.PDF"));
+        assert!(is_link(r"C:\S\ConfigurationPage.url") && is_link("https://a.b/c") && !is_link(r"C:\A\Manual.PDF"));
         assert!(!is_page(r"C:\S\syncthing.exe", r"C:\S\syncthing.exe") && !is_page("Notes_x!App", ""));
     }
     /// What this computer has, to look at: `cargo test -p smooth-platform list_pages -- --ignored --nocapture`
@@ -575,7 +606,16 @@ mod tests {
     #[ignore]
     fn list_pages() {
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() };
-        installed().iter().filter(|a| a.page).for_each(|a| println!("{} | {} | {}", a.name, a.id, a.target));
+        let pages: Vec<App> = installed().into_iter().filter(|a| a.page).collect();
+        // The way the program loads them.
+        let show = move || {
+            unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap() };
+            for a in pages {
+                let p = icon(&a.id, 64);
+                println!("{} | {} | {} | {:?}", a.name, a.id, a.target, p.map(|p| (p.w, p.h, p.bgra.iter().map(|b| *b as u64).sum::<u64>())));
+            }
+        };
+        std::thread::spawn(show).join().unwrap();
     }
     #[test]
     fn a_shortcut_with_arguments_does_not_own_the_program() {
