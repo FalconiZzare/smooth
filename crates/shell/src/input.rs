@@ -138,7 +138,7 @@ impl App {
                         self.grab = Grab::App(key, h);
                         self.drag_app(n, x);
                     }
-                    (Slot::Bar(i), None) if far > ISLAND_DRAG && *i != Island::Pill && self.shown.panel.is_none() => {
+                    (Slot::Bar(i), None) if far > ISLAND_DRAG && self.screens[n].side == Side::Here && self.shown.panel.is_none() => {
                         let i = *i;
                         let place = *place;
                         self.hide_tip();
@@ -253,6 +253,8 @@ impl App {
             }
             if over_apps && !matches!(was, Some((w, Slot::Bar(Island::Apps), _)) if w == win) {
                 self.screens[n].magnify(at.map(|a| a.0), self.motion);
+            } else if let (true, Some((x, _))) = (over_apps, at) {
+                self.screens[n].lens_to(x);
             }
         }
         let spot = hit.and_then(|(_, s, p)| self.screens[n].spot(s, p?)).map(|(s, _)| s.clone());

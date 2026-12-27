@@ -42,6 +42,8 @@ fn tile(k: f32) -> f32 {
 }
 /// How much an icon grows right under the pointer.
 const GROWTH: f32 = 1.4;
+/// How far from the pointer icons still grow.
+const REACH: f32 = 92.0;
 
 pub fn px(r: Rect, k: f32) -> Rect {
     let (x, y) = ((r.x * k).round(), (r.y * k).round());
@@ -244,6 +246,8 @@ pub struct Page {
     size: Rect,
     body: Option<Body>,
     hover: Option<Frame>,
+    /// The highlight behind a magnified icon. It grows out of the bar together with it.
+    swell: Option<Frame>,
     ring: Option<Frame>,
     focus: Option<Frame>,
     caret: Option<Caret>,
@@ -273,6 +277,7 @@ impl Page {
             size: Rect::default(),
             body: None,
             hover: None,
+            swell: None,
             ring: None,
             focus: None,
             caret: None,
@@ -310,6 +315,9 @@ impl Page {
             glass.pin(&self.root, p.w, p.h)?;
             glass.pin(&self.above, p.w, p.h)?;
             // These are as large as the page.
+            if let Some(f) = self.swell.take() {
+                self.above.Children()?.Remove(&f.visual)?;
+            }
             for f in [self.hover.take(), self.ring.take(), self.focus.take()].into_iter().flatten() {
                 self.drop_part(&f.visual);
             }
@@ -460,7 +468,10 @@ impl Page {
                 Drawn::Dot(col) => {
                     if live.dot.is_none() {
                         let f = Frame::new(cx.gfx, (self.size.w * 4.0, self.size.h * 2.0), 0.0, *col)?;
-                        kids.InsertAtBottom(&f.visual)?;
+                        match &self.swell {
+                            Some(s) => kids.InsertAbove(&f.visual, &s.visual)?,
+                            None => kids.InsertAtBottom(&f.visual)?,
+                        }
                         live.dot = Some(f);
                     }
                     let d = live.dot.as_ref().unwrap();
@@ -497,7 +508,7 @@ impl Page {
                     if fresh && s.magnify {
                         holder.SetCenterPoint(Vector3 { X: r.w / 2.0, Y: self.ground(cx, r.h), Z: 0.0 })?;
                         if cx.st.cfg.bar.magnify && !cx.motion.reduced {
-                            cx.lens.attach(&holder.cast()?, 92.0 * k, GROWTH)?;
+                            cx.lens.attach(&holder.cast()?, REACH * k, GROWTH)?;
                         }
                     }
                     if self.held.as_deref() != Some(&s.key) {
@@ -544,6 +555,16 @@ impl Page {
             0.0
         }
     }
+    /// The size of the icon on a spot whose highlight grows with it.
+    fn swells(&self, cx: &Cx, p: Place) -> Option<(f32, f32)> {
+        let Place::Chrome(i) = p else { return None };
+        let s = &self.sprites.get(self.out.spots.get(i)?.pic.as_ref()?)?.sprite;
+        (s.magnify && cx.st.cfg.bar.magnify && !cx.motion.reduced).then_some((s.r.w * cx.scale, s.r.h * cx.scale))
+    }
+    /// Let a highlight at `r`, in pixels, grow with the icon in front of it.
+    fn behind(&self, cx: &Cx, v: &Visual, frame: Option<&Frame>, r: Rect, icon: (f32, f32)) -> Result<()> {
+        cx.lens.attach_behind(v, frame, r, icon, r.y + self.ground(cx, r.h), (REACH * cx.scale, GROWTH))
+    }
     /// Let a picture feel what happened to it.
     pub fn poke(&self, cx: &Cx, key: &str, p: Poke) -> Result<()> {
         let Some((_, l)) = self.sprites.get(key).and_then(|l| l.pic.as_ref()) else { return Ok(()) };
@@ -587,7 +608,7 @@ impl Page {
     pub fn press(&mut self, cx: &Cx, p: Place, at: Option<(f32, f32)>) -> Result<()> {
         let k = cx.scale;
         let frame = match p {
-            Place::Chrome(_) => self.hover.as_ref(),
+            Place::Chrome(_) => self.swell.as_ref().filter(|f| f.at().is_some()).or(self.hover.as_ref()),
             Place::Body(_) => self.body.as_ref().map(|b| &b.hover),
         };
         if let Some(f) = frame {
@@ -599,11 +620,16 @@ impl Page {
         let c = cx.st.pal.glow;
         let light = c.alpha((c.a * 3.2).min(0.5));
         // Above what is painted, below what moves.
+        let icon = self.swells(cx, p);
         let (host, above, x, y): (_, Visual, _, _) = match (p, &self.body) {
+            _ if icon.is_some() && self.swell.is_some() => (self.above.clone(), self.swell.as_ref().unwrap().visual.cast()?, x, y),
             (Place::Body(_), Some(b)) => (b.scroller.clone(), b.hover.visual.cast()?, x - b.area.x, y - b.area.y + b.scroll),
             _ => (self.root.clone(), self.chrome.visual.cast()?, x, y),
         };
         let v = play::bloom(cx.gfx, px(r, k), q * k, (x * k, y * k), light, time)?;
+        if let Some(icon) = icon {
+            self.behind(cx, &v.cast()?, None, px(r, k), icon)?;
+        }
         host.Children()?.InsertAbove(&v, &above)?;
         self.gone.push((host, v.cast()?, Instant::now() + time));
         Ok(())
@@ -677,8 +703,22 @@ impl Page {
                 f.at().is_some_and(|a| (a.w - r.w).abs() < 1.0 && (a.cx() - r.cx()).abs().min((a.cy() - r.cy()).abs()) < 1.0 && (a.cx() - r.cx()).hypot(a.cy() - r.cy()) < r.w.max(r.h) * 1.6)
             })
         };
-        let mut done = [false; 2];
+        let mut done = [false; 3];
         match glow {
+            Some((p, r, q)) if self.swells(cx, p).is_some() => {
+                if self.swell.is_none() {
+                    let f = Frame::new(cx.gfx, (self.size.w, self.size.h), 0.0, cx.st.pal.glow)?;
+                    self.above.Children()?.InsertAtBottom(&f.visual)?;
+                    self.swell = Some(f);
+                }
+                let f = self.swell.as_ref().unwrap();
+                let r = px(r, k);
+                if let Some(icon) = self.swells(cx, p).filter(|_| f.at() != Some(r)) {
+                    self.behind(cx, &f.visual.cast()?, Some(f), r, icon)?;
+                }
+                f.go(r, q * k, near(f, r), time)?;
+                done[2] = true;
+            }
             Some((Place::Chrome(_), r, q)) => {
                 if self.hover.is_none() {
                     let f = Frame::new(cx.gfx, (self.size.w, self.size.h), 0.0, cx.st.pal.glow)?;
@@ -700,6 +740,9 @@ impl Page {
             None => {}
         }
         if let Some(f) = self.hover.as_ref().filter(|_| !done[0]) {
+            f.hide(time)?;
+        }
+        if let Some(f) = self.swell.as_ref().filter(|_| !done[2]) {
             f.hide(time)?;
         }
         if let Some(b) = self.body.as_ref().filter(|_| !done[1]) {

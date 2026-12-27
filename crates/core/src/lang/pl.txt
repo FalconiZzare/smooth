@@ -312,6 +312,7 @@ Magnify icons = Powiększaj ikony
 Middle-click to close an app = Zamykaj aplikację środkowym przyciskiem myszy
 Closes all its windows instead of opening a new one = Zamyka wszystkie jej okna zamiast otwierać nowe
 App icon size = Rozmiar ikon aplikacji
+Start icon size = Rozmiar ikon w Starcie
 Show names while pointing = Pokazuj nazwy po wskazaniu
 Hidden from the bar = Ukryte na pasku
 Show again = Pokaż znowu

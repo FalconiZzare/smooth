@@ -161,10 +161,10 @@ impl List<'_, '_, '_> {
             }
         }
     }
-    fn icon_size(&mut self, size: f32, (least, most): (f32, f32), slide: Slide) {
-        let Some(q) = self.row(tr("App icon size"), "", 250.0) else { return };
+    fn icon_size(&mut self, title: &str, size: f32, (least, most): (f32, f32), slide: Slide) {
+        let Some(q) = self.row(title, "", 250.0) else { return };
         let slider = rect(q.right() - 198.0, q.cy() - 14.0, 132.0, 28.0);
-        self.ui.slider(slider, (size - least) / (most - least), None, tr("App icon size"), slide);
+        self.ui.slider(slider, (size - least) / (most - least), None, title, slide);
         let color = self.ui.c.text;
         self.ui.right(&format!("{} px", size as u32), rect(q.right() - 58.0, q.y, 58.0, q.h), 12.5, 400, color);
     }
@@ -200,6 +200,12 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Wallpaper => tr("Wallpaper"),
         Island::ShowDesktop => tr("Show desktop"),
     }
+}
+
+/// On two pages: people look for it next to the size of the icons on the bar too.
+fn start_icons(l: &mut List) {
+    let size = l.ui.st.cfg.search.icon_size;
+    l.icon_size(tr("Start icon size"), size, (SearchCfg::ICON_SIZE_MIN, SearchCfg::ICON_SIZE_MAX), Slide::StartIconSize);
 }
 
 fn rows(l: &mut List, p: Page) {
@@ -278,7 +284,8 @@ fn rows(l: &mut List, p: Page) {
             }
             l.section(tr("Place on the screen"));
             // The button for the desktop has its own corner and is dragged from there.
-            for (i, _) in cfg.bar.arranged().into_iter().filter(|i| i.0 != Island::ShowDesktop) {
+            // Always in the same order, so that a row stays under the pointer when its island moves.
+            for i in Island::ALL.iter().copied().filter(|i| *i != Island::ShowDesktop && cfg.bar.order.contains(i)) {
                 let now = cfg.bar.zone(i);
                 let to = |z: Zone| Rc::new(move |c: &mut Config| c.bar.set_zone(i, z)) as Change;
                 l.pick(
@@ -289,7 +296,8 @@ fn rows(l: &mut List, p: Page) {
             }
             l.section(tr("Apps"));
             l.toggle(tr("Middle-click to close an app"), tr("Closes all its windows instead of opening a new one"), cfg.bar.middle_click_closes, |c| c.bar.middle_click_closes ^= true);
-            l.icon_size(cfg.bar.icon_size, (Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX), Slide::IconSize);
+            l.icon_size(tr("App icon size"), cfg.bar.icon_size, (Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX), Slide::IconSize);
+            start_icons(l);
             l.toggle(tr("Magnify icons"), "", cfg.bar.magnify, |c| c.bar.magnify ^= true);
             l.toggle(tr("Show names while pointing"), "", cfg.bar.labels, |c| c.bar.labels ^= true);
             for id in &cfg.bar.hidden_apps {
@@ -317,7 +325,7 @@ fn rows(l: &mut List, p: Page) {
             );
             l.toggle(tr("Find files"), tr("Uses the index Windows already keeps"), cfg.search.files, |c| c.search.files ^= true);
             l.section(tr("Start"));
-            l.icon_size(cfg.search.icon_size, (SearchCfg::ICON_SIZE_MIN, SearchCfg::ICON_SIZE_MAX), Slide::StartIconSize);
+            start_icons(l);
             l.toggle(tr("Show recent files"), "", cfg.search.recent, |c| c.search.recent ^= true);
             l.toggle(tr("Show all apps"), tr("Without them only the pinned ones; search still finds everything"), cfg.search.all_apps, |c| c.search.all_apps ^= true);
             l.section(tr("Good to know"));

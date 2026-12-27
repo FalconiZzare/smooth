@@ -1,0 +1,76 @@
+# Every push to `custom` becomes a release of this fork, which running copies then offer as an update.
+name: custom
+on:
+  push:
+    branches: [custom]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: custom
+  cancel-in-progress: true
+
+jobs:
+  # Everything that runs code of others, such as the build scripts of libraries, happens here and may only read.
+  build:
+    if: github.repository == 'FalconiZzare/smooth' && github.ref == 'refs/heads/custom'
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: rustup update stable --no-self-update && rustup default stable
+      # On top of upstream's 0.6.0 come 0.6.0-rc.1, 0.6.0-rc.2 and so on. The number never starts over, also after a merge.
+      - name: Number this build
+        id: version
+        run: |
+          base=$(sed -n 's/^version = "\([0-9.]*\)"$/\1/p' Cargo.toml | head -1)
+          v="$base-rc.$GITHUB_RUN_NUMBER"
+          sed -i "0,/^version = \"$base\"/s//version = \"$v\"/" Cargo.toml
+          cargo update --workspace
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked -p smooth-shell
+      - name: It says what it should
+        run: test "$(target/release/smooth.exe --version | tr -d '\r')" = "Smooth ${{ steps.version.outputs.version }}"
+      - name: What is new since the last build
+        run: |
+          mkdir out
+          cp target/release/smooth.exe out
+          last=$(git tag --list 'v*' --merged HEAD --sort=-creatordate | head -1)
+          git log --first-parent --format='## %s%n%n%b' "${last:-HEAD~1}..HEAD" | grep -v '^Co-Authored-By:' > out/notes.md
+          echo "Built from $GITHUB_SHA." >> out/notes.md
+          cd out && sha256sum -t smooth.exe > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: out
+          if-no-files-found: error
+
+  # Only this may write, and it runs nothing but the steps below.
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: v${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: out
+      - run: sha256sum --check --strict SHA256SUMS.txt
+        working-directory: out
+      # Not marked as a pre-release on GitHub: copies of the program only ask for the latest full one.
+      - run: gh release create "$TAG" out/smooth.exe out/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest --title "Smooth ${TAG#v}" --notes-file out/notes.md

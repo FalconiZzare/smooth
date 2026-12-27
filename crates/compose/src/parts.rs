@@ -295,6 +295,31 @@ impl Lens {
         e.SetScalarParameter(h!("m"), max - 1.0)?;
         v.StartAnimation(h!("Scale"), &e)
     }
+    /// Let what lies behind such a visual grow with it, by as many pixels, from the side at `ground`. `icon` and `r` are the
+    /// sizes at rest. A frame is followed while it glides; anything else stands at `r`.
+    pub fn attach_behind(&self, v: &Visual, frame: Option<&Frame>, r: Rect, icon: (f32, f32), ground: f32, (reach, max): (f32, f32)) -> Result<()> {
+        let c = v.Compositor()?;
+        let expr = |e: String| -> Result<ExpressionAnimation> {
+            let e = c.CreateExpressionAnimationWithExpression(&HSTRING::from(e))?;
+            match frame {
+                Some(f) => e.SetReferenceParameter(h!("g"), &f.geo)?,
+                None => e.SetScalarParameter(h!("cx"), r.cx())?,
+            }
+            Ok(e)
+        };
+        let x = if frame.is_some() { "(g.Offset.X + g.Size.X / 2)" } else { "cx" };
+        // The frame is drawn on a page of its own; anything else has its own corner as origin.
+        let from = if frame.is_some() { x.to_string() } else { (r.w / 2.0).to_string() };
+        let y = if frame.is_some() { ground } else { ground - r.y };
+        v.StartAnimation(h!("CenterPoint"), &expr(format!("Vector3({from}, {y}, 0)"))?)?;
+        let near = format!("Max(0, 1 - Abs({x} - l.x) / r)");
+        let grown = format!("l.k * m * {near} * {near} * (3 - 2 * {near})");
+        let e = expr(format!("Vector3(1 + {} * {grown}, 1 + {} * {grown}, 1)", icon.0 / r.w, icon.1 / r.h))?;
+        e.SetReferenceParameter(h!("l"), &self.props)?;
+        e.SetScalarParameter(h!("r"), reach)?;
+        e.SetScalarParameter(h!("m"), max - 1.0)?;
+        v.StartAnimation(h!("Scale"), &e)
+    }
     pub fn follow(&self, x: f32) -> Result<()> {
         self.props.InsertScalar(h!("x"), x)
     }
