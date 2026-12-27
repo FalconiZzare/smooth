@@ -1,5 +1,6 @@
-//! Where the islands go: side by side, the whole row in the middle of the screen.
+//! Where the islands go: side by side in the middle of the screen, or at its ends.
 
+use crate::config::Zone;
 use crate::{rect, Rect};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -27,23 +28,67 @@ pub fn row<K: Copy>(items: &[Item<K>], width: f32, gap: f32) -> Vec<Placed<K>> {
     out
 }
 
-/// One island of a row takes a different width and the others make room for it. `hold` says which
+/// Three rows: one at each end of the screen and one in the middle, which steps aside when an end needs its place.
+pub fn rows<K: Copy>(left: &[Item<K>], middle: &[Item<K>], right: &[Item<K>], width: f32, gap: f32, margin: f32) -> Vec<Placed<K>> {
+    let space = |v: &[Item<K>]| v.iter().map(|i| i.w + gap).sum::<f32>();
+    let start = margin + space(left);
+    let end = (width - margin - space(right) + gap).floor();
+    let last = if right.is_empty() { end } else { end - gap };
+    let mid = row(middle, width, gap);
+    let want = mid.first().map_or(0.0, |p| p.x);
+    let by = want.min(last - space(middle) + gap).max(start) - want;
+    let run = |v: &[Item<K>], mut x: f32| {
+        let place = |i: &Item<K>| {
+            let p = Placed { kind: i.kind, x, w: i.w };
+            x += i.w + gap;
+            p
+        };
+        v.iter().map(place).collect::<Vec<_>>()
+    };
+    let mut out = run(left, margin);
+    out.extend(mid.into_iter().map(|p| Placed { x: p.x + by, ..p }));
+    out.extend(run(right, end));
+    out
+}
+
+/// Which part of the bar an island dragged to `x` belongs to. `middle` is where the others in the middle begin and
+/// end. It has to come near an end to get there, and clearly away from it to leave.
+pub fn zone_at(x: f32, width: f32, now: Zone, middle: (f32, f32)) -> Zone {
+    let reach = |z| width / if now == z { 3.0 } else { 6.0 };
+    if x < reach(Zone::Left).min(middle.0) {
+        Zone::Left
+    } else if x > (width - reach(Zone::Right)).max(middle.1) {
+        Zone::Right
+    } else {
+        Zone::Middle
+    }
+}
+
+/// One island of a row takes a different width and the others make room for it. Those that stand apart from it
+/// move only when it reaches them. `hold` says which
 /// point of it stays where it was: 0 is the left edge, 1 the right one. Who no longer fits is left out.
 pub fn grow<K: Copy + PartialEq>(row: &[Placed<K>], who: K, w: f32, hold: f32, width: f32, gap: f32, margin: f32) -> Vec<Placed<K>> {
     let Some(at) = row.iter().position(|p| p.kind == who) else { return row.to_vec() };
     let (old, last) = (row[at], (width - margin - w).max(margin));
     let new = Placed { x: (old.x + (old.w - w) * hold).round().clamp(margin, last), w, ..old };
     let mut out = vec![new];
+    let apart = |a: &Placed<K>, b: &Placed<K>| b.x - a.x - a.w > gap + 0.5;
     let mut x = new.x;
-    for p in row[..at].iter().rev() {
+    for (k, p) in row[..at].iter().enumerate().rev() {
         x -= gap + p.w;
+        if apart(p, &row[k + 1]) {
+            x = x.min(p.x);
+        }
         if x < margin {
             break;
         }
         out.insert(0, Placed { x, ..*p });
     }
     let mut x = new.x + new.w + gap;
-    for p in &row[at + 1..] {
+    for (k, p) in row.iter().enumerate().skip(at + 1) {
+        if apart(&row[k - 1], p) {
+            x = x.max(p.x);
+        }
         if x + p.w > width - margin {
             break;
         }
@@ -137,6 +182,31 @@ mod tests {
             assert!(even(&p) && p.len() == items.len(), "{p:?}");
             assert!((p[0].x - (1920.0 - last.x - last.w)).abs() <= 1.0, "{p:?}");
         }
+    }
+    #[test]
+    fn the_ends_stay_at_the_ends() {
+        let (l, m, r) = ([it('l', 100.0)], [it('p', 200.0), it('a', 300.0)], [it('n', 150.0), it('t', 50.0)]);
+        let p = rows(&l, &m, &r, 1920.0, 8.0, 8.0);
+        assert_eq!(p.iter().map(|p| p.x).collect::<Vec<_>>(), [8.0, 706.0, 914.0, 1704.0, 1862.0]);
+        // Only where it gets tight does the middle leave the middle.
+        let p = rows(&[], &m, &r, 800.0, 8.0, 8.0);
+        assert!(even(&p) && p[3].x + p[3].w == 792.0, "{p:?}");
+        assert_eq!(rows(&[], &m, &[], 1920.0, 8.0, 8.0), row(&m, 1920.0, 8.0));
+        // A panel moves them only once it reaches them.
+        let p = rows(&l, &m, &r, 1920.0, 8.0, 8.0);
+        let q = grow(&p, 'n', 400.0, 1.0, 1920.0, 8.0, 8.0);
+        assert_eq!((q[0], q[1], q[2], q[4]), (p[0], p[1], p[2], p[4]));
+        assert_eq!(q[3].x + q[3].w, p[3].x + p[3].w);
+        let q = grow(&p, 'n', 800.0, 1.0, 1920.0, 8.0, 8.0);
+        assert!(q[2].x + q[2].w + 8.0 == q[3].x && q[0] == p[0], "{q:?}");
+    }
+    #[test]
+    fn an_island_changes_its_part_near_the_ends() {
+        let at = |x, now| zone_at(x, 1200.0, now, (400.0, 800.0));
+        assert_eq!([at(150.0, Zone::Middle), at(300.0, Zone::Middle), at(900.0, Zone::Middle), at(1100.0, Zone::Middle)], [Zone::Left, Zone::Middle, Zone::Middle, Zone::Right]);
+        assert_eq!([at(300.0, Zone::Left), at(850.0, Zone::Right), at(790.0, Zone::Right)], [Zone::Left, Zone::Right, Zone::Middle]);
+        // Within a row that is nearly as wide as the screen it is only moved along.
+        assert_eq!(zone_at(1100.0, 1200.0, Zone::Middle, (50.0, 1150.0)), Zone::Middle);
     }
     #[test]
     fn neighbours_step_back_from_the_one_that_grows() {

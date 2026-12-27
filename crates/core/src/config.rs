@@ -49,6 +49,10 @@ choice!(
     /// What the disk island tells: the space that is left, or how busy the drive is.
     DiskShows { Free, Activity }
 );
+choice!(
+    /// Which part of the bar an island belongs to.
+    Zone { Middle, Left, Right }
+);
 choice!(Glass { Live, Wallpaper, Solid });
 choice!(Theme { Dark, Light, Auto });
 choice!(MotionStyle { Springy, Calm });
@@ -185,6 +189,9 @@ pub struct Look {
 pub struct Bar {
     pub edge: Edge,
     pub order: Vec<Island>,
+    /// Islands at the left and the right end of the screen; the others are in the middle. `order` counts within each part.
+    pub left: Vec<Island>,
+    pub right: Vec<Island>,
     pub all_screens: bool,
     /// Only with a bar on every screen.
     pub apps_on: AppsOn,
@@ -223,6 +230,47 @@ impl Bar {
 }
 
 impl Bar {
+    /// The islands from left to right, each with the part of the bar it is in. The button for the desktop goes
+    /// to the corner when it is the last one in the middle.
+    pub fn arranged(&self) -> Vec<(Island, Zone)> {
+        let part = |z: Zone| self.order.iter().copied().filter(move |i| self.zone(*i) == z).map(move |i| (i, z));
+        let mut middle: Vec<_> = part(Zone::Middle).collect();
+        let corner = middle.pop_if(|i| i.0 == Island::ShowDesktop).map(|i| (i.0, Zone::Right));
+        part(Zone::Left).chain(middle).chain(part(Zone::Right)).chain(corner).collect()
+    }
+    /// What was chosen for an island.
+    pub fn zone(&self, i: Island) -> Zone {
+        if self.left.contains(&i) {
+            Zone::Left
+        } else if self.right.contains(&i) {
+            Zone::Right
+        } else {
+            Zone::Middle
+        }
+    }
+    pub fn set_zone(&mut self, i: Island, z: Zone) {
+        self.left.retain(|x| *x != i);
+        self.right.retain(|x| *x != i);
+        match z {
+            Zone::Left => self.left.push(i),
+            Zone::Right => self.right.push(i),
+            Zone::Middle => {}
+        }
+    }
+    /// Put an island into a part of the bar, in front of `next` or at the end of that part.
+    pub fn put(&mut self, i: Island, z: Zone, next: Option<Island>) {
+        if self.zone(i) != z {
+            self.set_zone(i, z);
+        }
+        self.order.retain(|o| *o != i);
+        // Whatever comes last in the middle must not push the button for the desktop out of its corner.
+        let corner = || self.order.iter().rfind(|o| self.zone(**o) == Zone::Middle).copied().filter(|o| z == Zone::Middle && *o == Island::ShowDesktop);
+        let at = next.or_else(corner).and_then(|k| self.order.iter().position(|o| *o == k)).unwrap_or(self.order.len());
+        self.order.insert(at, i);
+    }
+}
+
+impl Bar {
     pub const ICON_SIZE_MIN: f32 = 16.0;
     pub const ICON_SIZE_MAX: f32 = 32.0;
 }
@@ -254,6 +302,8 @@ pub struct SearchCfg {
     pub recent: bool,
     /// Every app below the pins in Start; without it the search still finds them.
     pub all_apps: bool,
+    /// Of the apps in Start, in device-independent pixels.
+    pub icon_size: f32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -341,6 +391,8 @@ impl Default for Bar {
         Self {
             edge: Edge::Bottom,
             order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai],
+            left: vec![],
+            right: vec![],
             all_screens: true,
             apps_on: AppsOn::Everywhere,
             floating_panels: false,
@@ -369,9 +421,13 @@ impl Default for WeatherCfg {
         Self { town: None, units: Units::Celsius }
     }
 }
+impl SearchCfg {
+    pub const ICON_SIZE_MIN: f32 = 16.0;
+    pub const ICON_SIZE_MAX: f32 = 40.0;
+}
 impl Default for SearchCfg {
     fn default() -> Self {
-        Self { engine: Engine::Google, files: true, recent: true, all_apps: true }
+        Self { engine: Engine::Google, files: true, recent: true, all_apps: true, icon_size: SearchCfg::ICON_SIZE_MAX }
     }
 }
 impl Default for Alerts {
@@ -450,6 +506,10 @@ impl Config {
         }
         let mut seen = std::collections::HashSet::new();
         self.bar.order.retain(|i| seen.insert(*i));
+        // Nothing can be in two places; the first one counts.
+        seen.clear();
+        self.bar.left.retain(|i| seen.insert(*i));
+        self.bar.right.retain(|i| seen.insert(*i));
         for (must, at) in [(Island::Pill, self.bar.order.len() / 2), (Island::Status, 0), (Island::Apps, usize::MAX)] {
             if !self.bar.order.contains(&must) {
                 self.bar.order.insert(at.min(self.bar.order.len()), must);
@@ -457,6 +517,8 @@ impl Config {
         }
         self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
         self.bar.icon_size = if self.bar.icon_size.is_finite() { self.bar.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
+        let start = &mut self.search.icon_size;
+        *start = if start.is_finite() { start.clamp(SearchCfg::ICON_SIZE_MIN, SearchCfg::ICON_SIZE_MAX).round() } else { SearchCfg::ICON_SIZE_MAX };
         if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
         }
@@ -521,6 +583,24 @@ mod tests {
         assert_eq!(c.bar.order.iter().filter(|i| **i == Island::Tray).count(), 1);
     }
     #[test]
+    fn islands_can_stay_at_the_ends_of_the_screen() {
+        let mut c = Config::parse("[bar]\norder = [\"pill\", \"apps\", \"network\", \"tray\", \"status\"]\nleft = [\"status\", \"status\"]\nright = [\"network\", \"status\", \"tray\"]");
+        assert_eq!((c.bar.left.as_slice(), c.bar.right.as_slice()), ([Island::Status].as_slice(), [Island::Network, Island::Tray].as_slice()));
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+        let names = |b: &Bar| b.arranged().into_iter().map(|i| i.0).collect::<Vec<_>>();
+        use Island::*;
+        assert_eq!(names(&c.bar), [Status, Pill, Apps, Network, Tray]);
+        c.bar.put(Status, Zone::Right, Some(Tray));
+        assert_eq!(names(&c.bar), [Pill, Apps, Network, Status, Tray]);
+        // The button for the desktop keeps its corner whatever is dropped at the end of the middle.
+        c.bar.order.push(ShowDesktop);
+        c.bar.put(Tray, Zone::Middle, None);
+        assert_eq!(names(&c.bar), [Pill, Apps, Tray, Network, Status, ShowDesktop]);
+        assert_eq!(c.bar.arranged()[5].1, Zone::Right);
+        c.bar.put(ShowDesktop, Zone::Middle, Some(Apps));
+        assert_eq!(names(&c.bar), [Pill, ShowDesktop, Apps, Tray, Network, Status]);
+    }
+    #[test]
     fn languages_round_trip() {
         for lang in ["auto", "en", "pl", "ru"] {
             let c = Config::parse(&format!("[general]\nlanguage = \"{lang}\"\n"));
@@ -556,6 +636,7 @@ mod tests {
     fn values_are_clamped() {
         let c = Config::parse("[look]\ntint = 9.0\naccent = \"red\"\n[alerts]\nseconds = 0\n");
         assert_eq!((c.look.tint, c.look.accent.as_str(), c.alerts.seconds), (0.95, "", 2));
+        assert_eq!(["", "icon_size = 4.0", "icon_size = 27.6", "icon_size = nan"].map(|s| Config::parse(&format!("[search]\n{s}\n")).search.icon_size), [40.0, 16.0, 28.0, 40.0]);
         assert_eq!(Config::parse("[look]\naccent = \"windows\"\n").look.accent, "windows");
     }
 }

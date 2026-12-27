@@ -800,6 +800,7 @@ impl Surface {
         glass.set_anchor(anchor.0, anchor.1)?;
         let mut s = Surface { what: what.clone(), key: views::key(cx.st, what), swapped: false, page: Page::new(cx, &glass)?, glass, old: vec![], rect: r };
         s.glass.move_to(s.shape(cx, r), None)?;
+        s.glass.shade(views::shade(what))?;
         s.page.paint(cx, &s.glass, what, r, false)?;
         Ok(s)
     }
@@ -815,6 +816,7 @@ impl Surface {
             change = views::Change::Page;
         }
         self.what = what.clone();
+        self.glass.shade(views::shade(what))?;
         let sized = (px(r, cx.scale).w, px(r, cx.scale).h) != (self.page.size.w, self.page.size.h);
         if change == views::Change::Content {
             // The chrome is painted again where it stands; only the list cross-fades.

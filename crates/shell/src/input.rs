@@ -8,10 +8,10 @@ use crate::ui::Role;
 use crate::uia::Ask;
 use crate::views::topic;
 use crate::win::{self, Button, Ev};
-use smooth_core::config::{Bar, Island};
+use smooth_core::config::{Bar, Island, SearchCfg, Zone};
 use smooth_core::edit::{Move, TextBox};
 use smooth_core::i18n::tr;
-use smooth_core::layout::{drop_index, move_item};
+use smooth_core::layout::{drop_index, move_item, zone_at};
 use smooth_core::{rect, Rect};
 use smooth_platform::{audio, clipboard, keys, taskbar, util, wins};
 use std::sync::atomic::Ordering::Relaxed;
@@ -550,6 +550,7 @@ impl App {
                 }
             }
             Slide::Tint => self.set(|c| c.look.tint = 0.3 + 0.65 * v),
+            Slide::StartIconSize => self.set(|c| c.search.icon_size = (SearchCfg::ICON_SIZE_MIN + (SearchCfg::ICON_SIZE_MAX - SearchCfg::ICON_SIZE_MIN) * v).round()),
             Slide::IconSize => self.set(|c| c.bar.icon_size = (Bar::ICON_SIZE_MIN + (Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN) * v).round()),
         }
     }
@@ -592,14 +593,17 @@ impl App {
     fn drag_island(&mut self, n: usize, i: Island, x: f32) {
         self.shown.held = Some((i, x));
         self.dirty |= topic::VIEW;
+        let all = self.st.cfg.bar.arranged();
+        let zone = |i: Island| all.iter().find(|a| a.0 == i).map_or(Zone::Middle, |a| a.1);
+        let others = || self.screens[n].bar.iter().filter(|b| b.0 != i);
+        let middle = others().filter(|b| zone(b.0) == Zone::Middle).fold((f32::MAX, f32::MIN), |m, b| (m.0.min(b.1.rect.x), m.1.max(b.1.rect.right())));
+        let to = zone_at(x, self.screens[n].ctx.w, zone(i), middle);
         // The first island to the right of the pointer comes after it.
-        let next = self.screens[n].bar.iter().filter(|b| b.0 != i && b.1.rect.cx() > x).min_by(|a, b| a.1.rect.x.total_cmp(&b.1.rect.x)).map(|b| b.0);
-        let mut order = self.st.cfg.bar.order.clone();
-        order.retain(|o| *o != i);
-        let at = next.and_then(|k| order.iter().position(|o| *o == k)).unwrap_or(order.len());
-        order.insert(at, i);
-        if order != self.st.cfg.bar.order {
-            self.set(|c| c.bar.order = order);
+        let next = others().filter(|b| zone(b.0) == to && b.1.rect.cx() > x).min_by(|a, b| a.1.rect.x.total_cmp(&b.1.rect.x)).map(|b| b.0);
+        let mut bar = self.st.cfg.bar.clone();
+        bar.put(i, to, next);
+        if bar != self.st.cfg.bar {
+            self.set(|c| c.bar = bar);
         }
     }
 

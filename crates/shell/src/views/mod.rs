@@ -187,12 +187,20 @@ fn swatch(t: &str) -> Option<smooth_core::color::Color> {
 /// Corner radius of the glass.
 pub fn radius(w: &What, h: f32) -> f32 {
     match w {
-        What::Island(_) => (h / 2.0).min(24.0),
+        What::Island(_) => bar::ROUND.min(h / 2.0),
         What::Menu(_) => 18.0,
         What::Carried(_) => 15.0,
         What::Tip(_) => 11.0,
         What::Widget(_) | What::Weather | What::Windows(_) => 24.0,
         _ => 28.0,
+    }
+}
+
+/// How strong the shadow of the glass is. The islands are always there, so theirs is only half as dark.
+pub fn shade(w: &What) -> f32 {
+    match w {
+        What::Island(_) => 0.5,
+        _ => 1.0,
     }
 }
 
