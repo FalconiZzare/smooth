@@ -61,6 +61,7 @@ pub enum Quick {
 pub enum Menu {
     App(String),
     StartApp(String),
+    Folder(String),
     /// Asks first: many uninstallers do not.
     Uninstall(String),
     File(String),
@@ -102,6 +103,8 @@ pub enum Tab {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Field {
     Search,
+    /// The name of the folder that is open in Start.
+    Folder,
     Todo,
     Agenda,
     Timer,
@@ -164,6 +167,13 @@ pub enum Act {
     Pin(String),
     Unpin(String),
     StartPin(String, bool),
+    /// Look into a folder of Start, or go back.
+    Folder(Option<String>),
+    /// Give it a name.
+    FolderName(String),
+    FolderGone(String),
+    /// Take an app out of the folder it is in.
+    FolderOut(String),
     Uninstall(String),
     HideApp(String),
     ChooseIcon(String),
@@ -233,6 +243,13 @@ pub enum Act {
     ColorPicker,
     Quit,
     RestartExplorer,
+}
+
+/// Something of Start that hangs on the pointer, and where it would go.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lift {
+    pub id: String,
+    pub to: Option<smooth_core::folders::Drop>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -420,6 +437,9 @@ pub struct State {
     pub day: Date,
     pub month: bool,
     pub drafts: BTreeMap<Field, TextBox>,
+    /// The folder that is open in Start.
+    pub folder: Option<String>,
+    pub lift: Option<Lift>,
     pub field: Option<Field>,
     pub results: Vec<Hit>,
     /// What the list of copied things shows, and which part of them.
@@ -503,6 +523,8 @@ impl State {
             day: Date::of(now),
             month: false,
             drafts: Default::default(),
+            folder: None,
+            lift: None,
             field: None,
             results: vec![],
             clips: vec![],

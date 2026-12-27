@@ -110,6 +110,19 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.cfg.bar.right = vec![Island::Memory, Island::Disk, Island::Status];
             return Some(vec![]);
         }
+        "start-folder" | "start-folders" | "start-drop" => {
+            use smooth_core::folders::{Drop, Folder};
+            let ids: Vec<String> = st.apps.iter().map(|a| a.id.clone()).collect();
+            st.cfg.bar.start_folders.insert("folder:1".into(), Folder { name: "Tools".into(), apps: ids[1..6].to_vec() });
+            st.cfg.bar.start_pins = Some(vec![ids[0].clone(), "folder:1".into(), ids[7].clone(), ids[6].clone()]);
+            st.drafts.insert(Field::Folder, TextBox::new("Tools"));
+            match name {
+                "start-folder" => st.folder = Some("folder:1".into()),
+                "start-drop" => st.lift = Some(Lift { id: ids[6].clone(), to: Some(Drop::Into(ids[7].clone())) }),
+                _ => {}
+            }
+            What::Start
+        }
         "start-small" => {
             st.cfg.search.icon_size = 20.0;
             What::Start

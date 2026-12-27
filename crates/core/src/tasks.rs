@@ -165,6 +165,11 @@ pub fn own_shortcut<'a>(aumid: &str, shortcuts: &'a [Shortcut], apps: &[(&str, &
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_folder_is_no_app() {
+        let pins = s(&["folder:1"]);
+        assert_eq!(mend(&pins, &[], &[("Folder", r"C:\folder.exe"), ("a", "")]), pins);
+    }
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
     }

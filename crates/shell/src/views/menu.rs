@@ -71,6 +71,9 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             let mut v = vec![i(g::WINDOW, tr("Open"), Act::Launch(id.clone()))];
             v.extend(run.into_iter().map(|(glyph, label, act)| i(glyph, label, act)));
             v.push(None);
+            if st.cfg.bar.start_folders.values().any(|f| f.apps.contains(id)) {
+                v.push(i(g::FOLDER, tr("Take out of the folder"), Act::FolderOut(id.clone())));
+            }
             v.extend(pins.into_iter().map(|(glyph, label, act)| i(glyph, label, act)));
             if !gone.is_empty() {
                 v.push(None);
@@ -78,6 +81,12 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             }
             v
         }
+        Menu::Folder(id) => vec![
+            i(g::FOLDER, tr("Open"), Act::Folder(Some(id.clone()))),
+            i(g::EDIT, tr("Rename"), Act::FolderName(id.clone())),
+            None,
+            i(g::UNPIN, tr("Remove folder, keep apps"), Act::FolderGone(id.clone())),
+        ],
         Menu::Uninstall(id) => {
             // The question comes first, right under the pointer, so a second click hits nothing.
             let first = Item { glyph: QUESTION, label: question(st, id), act: Act::None, bad: false };

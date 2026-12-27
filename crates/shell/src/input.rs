@@ -4,16 +4,18 @@ use crate::app::{App, Tick};
 use crate::overlay::{Cargo, Panel, Side, Slot};
 use crate::state::*;
 use crate::surface::{Place, Poke};
-use crate::ui::Role;
+use crate::ui::{Role, Ui};
 use crate::uia::Ask;
 use crate::views::topic;
 use crate::win::{self, Button, Ev};
+use smooth_compose::Bitmap;
 use smooth_core::config::{Bar, Island, SearchCfg, Zone};
 use smooth_core::edit::{Move, TextBox};
 use smooth_core::i18n::tr;
 use smooth_core::layout::{drop_index, move_item, zone_at};
 use smooth_core::{rect, Rect};
 use smooth_platform::{audio, clipboard, keys, taskbar, util, wins};
+use std::rc::Rc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -41,6 +43,8 @@ pub enum Grab {
     Island(Island),
     /// A window hanging on the pointer by its picture.
     Window,
+    /// Something of Start, with its picture.
+    Lift(isize, Slot, Rc<Bitmap>),
 }
 
 /// Pointer travel that turns a click into a drag.
@@ -131,6 +135,13 @@ impl App {
                     return;
                 }
                 match (slot, drag.clone()) {
+                    (_, Some(id)) if matches!(place, Place::Body(_)) && self.panel() == Some(&What::Start) => {
+                        if far > TAKE_DRAG {
+                            let (slot, place) = (*slot, *place);
+                            self.lift(n, slot, place, id);
+                            self.lifted(n, x, y);
+                        }
+                    }
                     (Slot::Bar(Island::Apps), Some(key)) if far > APP_DRAG => {
                         let place = *place;
                         self.hide_tip();
@@ -177,6 +188,7 @@ impl App {
                 self.drag_island(n, i, x);
             }
             Grab::Window => {}
+            Grab::Lift(..) => self.lifted(n, x, y),
         }
     }
 
@@ -206,6 +218,50 @@ impl App {
                     self.dirty |= topic::VIEW;
                 }
             }
+        }
+    }
+    /// Pick up a tile of Start.
+    fn lift(&mut self, n: usize, slot: Slot, place: Place, id: String) {
+        self.hide_tip();
+        self.feel(n, slot, place, None);
+        let (scale, side) = (self.screens[n].scale, self.st.cfg.search.icon_size + 8.0);
+        let px = (side * scale).ceil() as u32;
+        let st = &self.st;
+        let drawn = self.gfx.offscreen(px, px, scale, |p| {
+            let a = p.area();
+            let mut ui = Ui::new(p, st, crate::ui::Ctx { apps: 0, monitor: st.monitor, w: side, h: side });
+            crate::views::start::face(&mut ui, &id, a);
+        });
+        let Ok(bgra) = drawn else { return };
+        self.grab = Grab::Lift(self.screens[n].input, slot, Bitmap::new(px, px, bgra));
+        self.st.lift = Some(Lift { id, to: None });
+        self.dirty |= topic::VIEW;
+    }
+    /// It moves with the pointer. Only a new place for it is worth painting.
+    fn lifted(&mut self, n: usize, x: f32, y: f32) {
+        let Grab::Lift(win, slot, look) = &self.grab else { return };
+        let (slot, look) = (*slot, look.clone());
+        let side = self.st.cfg.search.icon_size + 8.0;
+        for s in &mut self.screens {
+            let _ = s.hold(self.motion, &look, (side, side), self.last, 0.0);
+        }
+        let at = self.screens[n].surface(slot).filter(|_| self.screens[n].input == *win).and_then(|s| s.page.in_body(x - s.rect.x, y - s.rect.y));
+        let to = self.st.lift.as_ref().zip(at).and_then(|(l, at)| crate::views::start::target(&self.st, &l.id, at));
+        if let Some(l) = self.st.lift.as_mut().filter(|l| l.to != to) {
+            l.to = to;
+            self.dirty |= topic::VIEW;
+        }
+    }
+    /// Let go of it, where it was dropped (`there`) or where it came from.
+    fn put_down(&mut self, there: bool) {
+        for s in &mut self.screens {
+            s.let_go(self.motion, true);
+        }
+        self.dirty |= topic::VIEW;
+        let Some((id, to)) = self.st.lift.take().and_then(|l| Some((l.id, l.to?))) else { return };
+        if there && self.panel() == Some(&What::Start) {
+            let open = self.st.folder.clone();
+            self.start_pins(|p| p.put(&id, open.as_deref(), &to));
         }
     }
     fn drop_window(&mut self) {
@@ -482,6 +538,7 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Grab::Window => self.drop_window(),
+            Grab::Lift(..) => self.put_down(true),
             _ => {}
         }
         // What was pressed may have taken the bar off this screen.
@@ -514,6 +571,7 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Grab::Text(..) => {}
+            Grab::Lift(..) => self.put_down(false),
         }
     }
 
@@ -804,6 +862,10 @@ impl App {
         let menu = self.shown.menu.is_some();
         let searching = self.panel() == Some(&What::Start) && !self.st.draft(Field::Search).trim().is_empty();
         match k {
+            VK_ESCAPE if matches!(self.grab, Grab::Lift(..)) => {
+                win::capture(None);
+                return self.let_go();
+            }
             VK_ESCAPE if menu => return self.close_menu(),
             VK_ESCAPE => {
                 match self.st.field {
@@ -817,6 +879,7 @@ impl App {
                         self.forget_password();
                         self.dirty |= topic::VIEW;
                     }
+                    _ if self.panel() == Some(&What::Start) && self.st.folder.is_some() => self.look_into(None),
                     _ => self.close(true),
                 }
                 return;

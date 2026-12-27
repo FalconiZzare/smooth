@@ -666,6 +666,12 @@ impl Page {
             _ => r,
         })
     }
+    /// A point of the page in the scrolled part, and how wide that is. Above its view it is above everything in it.
+    pub fn in_body(&self, x: f32, y: f32) -> Option<(f32, f32, f32)> {
+        let b = self.body.as_ref()?;
+        let up = y - b.area.y;
+        (y < b.area.bottom()).then_some((x - b.area.x, if up < 0.0 { up } else { up + b.scroll }, b.area.w))
+    }
     /// Whether something in the scrolled part can be seen.
     pub fn in_view(&self, r: Rect) -> bool {
         self.body.as_ref().is_none_or(|b| r.bottom() > b.area.y + 2.0 && r.y < b.area.bottom() - 2.0)

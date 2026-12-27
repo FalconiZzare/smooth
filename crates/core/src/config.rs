@@ -1,6 +1,7 @@
 //! Settings. One TOML file; anything missing or wrong falls back to its default.
 use crate::color::Color;
 use crate::feeds::Town;
+use crate::folders::{Folders, Pins};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -211,6 +212,8 @@ pub struct Bar {
     pub hidden_apps: Vec<String>,
     pub icons: BTreeMap<String, String>,
     pub start_pins: Option<Vec<String>>,
+    /// What is in the folders among them.
+    pub start_folders: Folders,
     /// Persistent notification icon identities, in the order they were pinned.
     pub tray_pins: Vec<String>,
 }
@@ -407,6 +410,7 @@ impl Default for Bar {
             hidden_apps: vec![],
             icons: BTreeMap::new(),
             start_pins: None,
+            start_folders: Folders::new(),
             tray_pins: vec![],
         }
     }
@@ -506,6 +510,12 @@ impl Config {
         }
         let mut seen = std::collections::HashSet::new();
         self.bar.order.retain(|i| seen.insert(*i));
+        let folders = std::mem::take(&mut self.bar.start_folders);
+        if let Some(list) = self.bar.start_pins.take() {
+            let mut p = Pins { list, folders };
+            p.tidy();
+            (self.bar.start_pins, self.bar.start_folders) = (Some(p.list), p.folders);
+        }
         // Nothing can be in two places; the first one counts.
         seen.clear();
         self.bar.left.retain(|i| seen.insert(*i));
@@ -558,6 +568,8 @@ mod tests {
         c.bar.icons.insert("app".into(), "C:\\x.png".into());
         c.weather.town = Some(Town { name: "Łódź".into(), region: "PL".into(), lat: 51.7, lon: 19.4 });
         c.bar.pins = Some(vec!["a".into()]);
+        c.bar.start_pins = Some(vec!["a".into(), "folder:1".into()]);
+        c.bar.start_folders.insert("folder:1".into(), crate::folders::Folder { name: "Games".into(), apps: vec!["b".into(), r"C:\c.exe".into()] });
         assert!(!Config::parse("[bar]\nall_screens = false").bar.floating_panels);
         c.bar.floating_panels = true;
         assert!(!c.bar.order.contains(&Island::ShowDesktop));

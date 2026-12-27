@@ -6,6 +6,7 @@ use crate::state::*;
 use crate::surface::{Poke, STEP};
 use crate::views::topic;
 use smooth_core::edit::TextBox;
+use smooth_core::folders::{Drop, Pins};
 use smooth_core::i18n::tr;
 use smooth_core::removal::Remove;
 use smooth_core::stash::StashKind;
@@ -80,12 +81,20 @@ impl App {
                 self.set(|c| c.bar.pins = Some(v));
             }
             Act::StartPin(id, on) => {
-                let mut v = crate::views::start::pinned(&self.st);
-                v.retain(|p| *p != id);
-                if on {
-                    v.push(id);
+                self.start_pins(|p| if on { p.add(&id) } else { p.remove(&id) });
+            }
+            Act::Folder(id) => self.look_into(id),
+            Act::FolderName(id) => {
+                self.look_into(Some(id));
+                self.set_field(Some(Field::Folder));
+                if let Some(t) = self.st.drafts.get_mut(&Field::Folder) {
+                    t.select_all();
                 }
-                self.set(|c| c.bar.start_pins = Some(v));
+            }
+            Act::FolderGone(id) => self.start_pins(|p| p.dissolve(&id)),
+            Act::FolderOut(id) => {
+                let from = self.st.cfg.bar.start_folders.iter().find(|f| f.1.apps.contains(&id)).map(|f| f.0.clone());
+                self.start_pins(|p| p.put(&id, from.as_deref(), &Drop::Out));
             }
             Act::Uninstall(id) => {
                 self.expect();
@@ -475,6 +484,26 @@ impl App {
             apps::launch(&id, admin);
         });
     }
+    /// Change what is pinned in Start.
+    pub fn start_pins(&mut self, f: impl FnOnce(&mut Pins)) {
+        let mut p = crate::views::start::pins(&self.st);
+        f(&mut p);
+        self.set(|c| (c.bar.start_pins, c.bar.start_folders) = (Some(p.list), p.folders));
+        if self.st.folder.as_ref().is_some_and(|f| !self.st.cfg.bar.start_folders.contains_key(f)) {
+            self.look_into(None);
+        }
+        self.dirty |= topic::VIEW;
+    }
+    /// Open a folder in Start, or go back to everything.
+    pub fn look_into(&mut self, folder: Option<String>) {
+        // A name that is being typed belongs to the folder before this one.
+        self.set_field(Some(Field::Search));
+        if let Some(f) = folder.as_ref().and_then(|f| self.st.cfg.bar.start_folders.get(f)) {
+            self.st.drafts.insert(Field::Folder, TextBox::new(&f.name));
+        }
+        self.st.folder = folder;
+        self.dirty |= topic::VIEW | topic::EDIT;
+    }
     fn timer(&mut self, secs: i64, focus: bool) {
         self.st.timer = Some(Timer { total: secs, ends: Instant::now() + Duration::from_secs(secs.max(1) as u64), paused: None, focus });
         self.cancel(Tick::Second);
@@ -608,6 +637,7 @@ impl App {
                 }
             }
             Field::Name | Field::Font | Field::Github => self.set_field(None),
+            Field::Folder => self.set_field(Some(Field::Search)),
         }
     }
     /// Fields that hold a setting take effect when they are left.
@@ -616,6 +646,15 @@ impl App {
         let t = self.st.draft(f).trim().to_string();
         match f {
             Field::Name => self.set(|c| c.general.name = t),
+            Field::Folder => {
+                if let Some(id) = self.st.folder.clone() {
+                    self.set(|c| {
+                        if let Some(f) = c.bar.start_folders.get_mut(&id) {
+                            f.name = t;
+                        }
+                    });
+                }
+            }
             Field::Font => self.set(|c| c.look.font = t),
             Field::Github => {
                 // A pasted address of the profile is fine too.
