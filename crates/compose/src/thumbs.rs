@@ -1,12 +1,16 @@
 //! Live pictures of other windows, drawn by the window manager on top of everything else in ours.
 use smooth_shapes::{rect, Rect};
 use std::ffi::c_void;
+use std::time::Duration;
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::DirectComposition::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::System::LibraryLoader::*;
 use windows_numerics::Matrix3x2;
+
+/// Time between two known places of something on its way.
+pub const STEP: Duration = Duration::from_millis(16);
 
 type Shared = unsafe extern "system" fn(HWND, HWND, u32, *const DWM_THUMBNAIL_PROPERTIES, *mut c_void, *mut *mut c_void, *mut isize) -> HRESULT;
 
@@ -62,9 +66,18 @@ struct Pic {
     at: Rect,
     fills: Rect,
     k: f32,
+    /// Of the window it shows.
+    size: (f32, f32),
     id: isize,
     /// Only with rounded corners.
-    page: Option<IDCompositionVisual2>,
+    page: Option<(IDCompositionVisual2, IDCompositionRectangleClip)>,
+}
+
+/// Where a picture of that size goes inside its place, and how much smaller it gets.
+fn fit(at: Rect, (w, h): (f32, f32)) -> (Rect, f32) {
+    let k = (at.w / w).min(at.h / h).min(1.0);
+    let q = at.center((w * k).round(), (h * k).round());
+    (rect(q.x.round(), q.y.round(), q.w, q.h), k)
 }
 
 #[derive(Debug, PartialEq)]
@@ -118,7 +131,8 @@ impl Thumbs {
         self.tree = None;
     }
     /// Show exactly these windows at these places, in pixels of our window. Each is fitted inside its place.
-    pub fn show(&mut self, list: &[(isize, Rect)], radius: f32) {
+    /// `drift`: how far from there they still are, now and after every `STEP`, when what they lie on is moving.
+    pub fn show(&mut self, list: &[(isize, Rect)], radius: f32, drift: &[(f32, f32)]) {
         if !self.healthy() {
             self.recover();
         }
@@ -126,6 +140,7 @@ impl Thumbs {
             return;
         }
         self.apply(list, radius, true);
+        self.travel(drift);
         let mut rebuilt = false;
         loop {
             let ok = self.tree.as_ref().is_none_or(|t| unsafe { t.dev.Commit() }.is_ok());
@@ -149,11 +164,9 @@ impl Thumbs {
     fn apply(&mut self, list: &[(isize, Rect)], radius: f32, rounded: bool) {
         let mut old = std::mem::take(&mut self.shown);
         for (source, at) in list {
-            // Starting over makes it blink, so one that has only moved is moved. Rounding to whole
-            // pixels may have changed its size by one.
-            let same = |p: &Pic| p.source == *source && (p.at.w - at.w).abs() < 1.5 && (p.at.h - at.h).abs() < 1.5;
-            let pic = match old.iter().position(same) {
-                Some(i) => Some(old.remove(i).moved(*at)),
+            // Starting over makes it blink, so one that is there already is moved.
+            let pic = match old.iter().position(|p| p.source == *source) {
+                Some(i) => Some(old.remove(i).moved(*at, radius)),
                 None => self.add(*source, *at, radius, rounded),
             };
             self.shown.extend(pic);
@@ -162,9 +175,41 @@ impl Thumbs {
             self.drop_pic(p);
         }
     }
-    /// Whether any of these windows is on show.
-    pub fn any(&self, list: &[(isize, Rect)]) -> bool {
-        self.shown.iter().any(|p| list.iter().any(|l| l.0 == p.source))
+    /// Let the pictures come from where they are to their places, along with what they lie on.
+    fn travel(&self, drift: &[(f32, f32)]) {
+        let Some(t) = &self.tree else { return };
+        let way = |of: fn(&(f32, f32)) -> f32| -> Option<IDCompositionAnimation> {
+            let v: Vec<f32> = drift.iter().map(of).chain([0.0]).collect();
+            if v.iter().all(|d| d.abs() < 0.5) {
+                return None;
+            }
+            let step = STEP.as_secs_f32();
+            unsafe {
+                let a = t.dev.CreateAnimation().ok()?;
+                for (i, w) in v.windows(2).enumerate() {
+                    a.AddCubic((i as f32 * step) as f64, w[0], (w[1] - w[0]) / step, 0.0, 0.0).ok()?;
+                }
+                a.End(((v.len() - 1) as f32 * step) as f64, 0.0).ok()?;
+                Some(a)
+            }
+        };
+        let (x, y) = (way(|d| d.0), way(|d| d.1));
+        for (page, _) in self.shown.iter().filter_map(|p| p.page.as_ref()) {
+            unsafe {
+                let _ = match &x {
+                    Some(a) => page.SetOffsetX(a),
+                    None => page.SetOffsetX2(0.0),
+                };
+                let _ = match &y {
+                    Some(a) => page.SetOffsetY(a),
+                    None => page.SetOffsetY2(0.0),
+                };
+            }
+        }
+    }
+    /// Those of these windows that are on show.
+    pub fn among(&self, list: &[(isize, Rect)]) -> Vec<(isize, Rect)> {
+        list.iter().filter(|l| self.shown.iter().any(|p| p.source == l.0)).copied().collect()
     }
     pub fn clear(&mut self) {
         self.wanted.clear();
@@ -186,7 +231,7 @@ impl Thumbs {
     fn drop_pic(&self, p: Pic) {
         unsafe {
             let _ = DwmUnregisterThumbnail(p.id);
-            if let (Some(v), Some(t)) = (p.page, &self.tree) {
+            if let (Some((v, _)), Some(t)) = (p.page, &self.tree) {
                 let _ = t.host.RemoveVisual(&v);
             }
         }
@@ -202,9 +247,7 @@ impl Thumbs {
                 return None;
             }
             let (w, h) = (size.cx as f32, size.cy as f32);
-            let k = (at.w / w).min(at.h / h).min(1.0);
-            let q = at.center((w * k).round(), (h * k).round());
-            let q = rect(q.x.round(), q.y.round(), q.w, q.h);
+            let (q, k) = fit(at, (w, h));
             let whole = RECT { left: 0, top: 0, right: size.cx, bottom: size.cy };
             if rounded {
                 if let (Some(f), Some(t)) = (shared(), self.tree()) {
@@ -222,13 +265,13 @@ impl Thumbs {
                         let v = IUnknown::from_raw(v);
                         if let Ok(page) = place(t, &v, q, k, (w, h), radius) {
                             let _ = DwmUnregisterThumbnail(plain);
-                            return Some(Pic { source: src, at, fills: q, k, id, page: Some(page) });
+                            return Some(Pic { source: src, at, fills: q, k, size: (w, h), id, page: Some(page) });
                         }
                         let _ = DwmUnregisterThumbnail(id);
                     }
                 }
             }
-            let p = Pic { source: src, at, fills: q, k, id: plain, page: None };
+            let p = Pic { source: src, at, fills: q, k, size: (w, h), id: plain, page: None };
             p.put();
             Some(p)
         }
@@ -236,8 +279,16 @@ impl Thumbs {
 }
 
 impl Pic {
-    fn moved(mut self, at: Rect) -> Pic {
-        self.fills = self.fills.offset(at.x - self.at.x, at.y - self.at.y);
+    fn moved(mut self, at: Rect, radius: f32) -> Pic {
+        // Rounding to whole pixels may have changed its size by one.
+        if (self.at.w - at.w).abs() < 1.5 && (self.at.h - at.h).abs() < 1.5 {
+            self.fills = self.fills.offset(at.x - self.at.x, at.y - self.at.y);
+        } else {
+            (self.fills, self.k) = fit(at, self.size);
+            if let Some((_, clip)) = &self.page {
+                let _ = round(clip, radius / self.k);
+            }
+        }
         self.at = at;
         self.put();
         self
@@ -246,7 +297,7 @@ impl Pic {
         let q = self.fills;
         unsafe {
             let _ = match &self.page {
-                Some(v) => v.SetTransform2(&Matrix3x2 { M11: self.k, M12: 0.0, M21: 0.0, M22: self.k, M31: q.x, M32: q.y }),
+                Some((v, _)) => v.SetTransform2(&Matrix3x2 { M11: self.k, M12: 0.0, M21: 0.0, M22: self.k, M31: q.x, M32: q.y }),
                 None => {
                     let to = RECT { left: q.x as i32, top: q.y as i32, right: q.right() as i32, bottom: q.bottom() as i32 };
                     let p = DWM_THUMBNAIL_PROPERTIES { dwFlags: DWM_TNP_VISIBLE | DWM_TNP_RECTDESTINATION, rcDestination: to, fVisible: true.into(), ..Default::default() };
@@ -257,15 +308,8 @@ impl Pic {
     }
 }
 
-fn place(t: &Tree, v: &IUnknown, at: Rect, k: f32, size: (f32, f32), radius: f32) -> Result<IDCompositionVisual2> {
+fn round(clip: &IDCompositionRectangleClip, q: f32) -> Result<()> {
     unsafe {
-        let v: IDCompositionVisual2 = v.cast()?;
-        let clip = t.dev.CreateRectangleClip()?;
-        clip.SetLeft2(0.0)?;
-        clip.SetTop2(0.0)?;
-        clip.SetRight2(size.0)?;
-        clip.SetBottom2(size.1)?;
-        let q = radius / k;
         clip.SetTopLeftRadiusX2(q)?;
         clip.SetTopLeftRadiusY2(q)?;
         clip.SetTopRightRadiusX2(q)?;
@@ -273,13 +317,25 @@ fn place(t: &Tree, v: &IUnknown, at: Rect, k: f32, size: (f32, f32), radius: f32
         clip.SetBottomLeftRadiusX2(q)?;
         clip.SetBottomLeftRadiusY2(q)?;
         clip.SetBottomRightRadiusX2(q)?;
-        clip.SetBottomRightRadiusY2(q)?;
+        clip.SetBottomRightRadiusY2(q)
+    }
+}
+
+fn place(t: &Tree, v: &IUnknown, at: Rect, k: f32, size: (f32, f32), radius: f32) -> Result<(IDCompositionVisual2, IDCompositionRectangleClip)> {
+    unsafe {
+        let v: IDCompositionVisual2 = v.cast()?;
+        let clip = t.dev.CreateRectangleClip()?;
+        clip.SetLeft2(0.0)?;
+        clip.SetTop2(0.0)?;
+        clip.SetRight2(size.0)?;
+        clip.SetBottom2(size.1)?;
+        round(&clip, radius / k)?;
         let page = t.dev.CreateVisual()?;
         page.SetTransform2(&Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: at.x, M32: at.y })?;
         page.SetClip(&clip)?;
         page.AddVisual(&v, false, None)?;
         t.host.AddVisual(&page, false, None)?;
-        Ok(page)
+        Ok((page, clip))
     }
 }
 
@@ -299,6 +355,14 @@ mod tests {
         assert_eq!(after_commit(true, true), Recovery::Done);
         assert_eq!(after_commit(false, false), Recovery::Rebuild);
         assert_eq!(after_commit(false, true), Recovery::Plain);
+    }
+
+    #[test]
+    fn a_picture_keeps_its_shape_in_any_place() {
+        let (q, k) = fit(rect(10.0, 20.0, 160.0, 90.0), (1600.0, 1200.0));
+        assert_eq!((q, k), (rect(30.0, 20.0, 120.0, 90.0), 0.075));
+        // A small window is not blown up.
+        assert_eq!(fit(rect(0.0, 0.0, 200.0, 100.0), (100.0, 50.0)), (rect(50.0, 25.0, 100.0, 50.0), 1.0));
     }
 
     #[test]

@@ -324,6 +324,12 @@ impl Glass {
         let (ax, ay) = self.anchor.get();
         Shape { rect: rect(px - w * ax, py - h * ay, w, h), radius: r }
     }
+    /// How far what stands on it is from its place, now and in steps of `step` until it is there. Empty when it is there already.
+    pub fn drift(&self, now: Instant, step: Duration) -> Vec<(f32, f32)> {
+        let v = self.values.borrow();
+        let n = (v[0].left(now, 0.5).max(v[1].left(now, 0.5)).as_secs_f32() / step.as_secs_f32()).ceil().min(120.0) as u32;
+        (0..n).map(|i| now + step * i).map(|t| (v[0].value(t) - v[0].target(), v[1].value(t) - v[1].target())).collect()
+    }
     /// How long until nothing of it is more than a pixel from where it belongs.
     pub fn left(&self, now: Instant) -> Duration {
         self.values.borrow().iter().map(|v| v.left(now, 1.0)).max().unwrap_or_default()
