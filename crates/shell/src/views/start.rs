@@ -45,12 +45,8 @@ pub fn target(st: &State, id: &str, (x, y, w): (f32, f32, f32)) -> Option<Drop> 
     }
 }
 /// The apps listed below the pins.
-fn listed(st: &State) -> &[smooth_platform::apps::App] {
-    if st.cfg.search.all_apps {
-        &st.apps
-    } else {
-        &[]
-    }
+fn listed(st: &State) -> Vec<&smooth_platform::apps::App> {
+    st.apps.iter().filter(|a| st.cfg.search.all_apps && !a.page).collect()
 }
 /// The icon, its name and the space around them.
 fn tile_height(st: &State) -> f32 {

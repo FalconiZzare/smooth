@@ -39,8 +39,13 @@ fn hit(title: &str, sub: &str, icon: IconRef, kind: &'static str, act: Act, scor
 
 pub fn app_hit(st: &State, id: &str, score: i32) -> Hit {
     let key = st.cfg.bar.icons.get(id).cloned().unwrap_or(id.into());
-    let game = id.starts_with("steam:");
-    let mut h = hit(&st.app_name(id), "", IconRef::App(key), if game { tr("Game") } else { tr("App") }, Act::Launch(id.into()), score);
+    let kind = match st.app(id) {
+        _ if id.starts_with("steam:") => tr("Game"),
+        Some(a) if a.page && (a.id.ends_with(".url") || a.id.starts_with("http") || a.target.starts_with("http")) => tr("Web"),
+        Some(a) if a.page => tr("File"),
+        _ => tr("App"),
+    };
+    let mut h = hit(&st.app_name(id), "", IconRef::App(key), kind, Act::Launch(id.into()), score);
     h.more = with_app(st, id).concat();
     h
 }
@@ -59,7 +64,7 @@ pub fn place(st: &State, id: &str) -> Option<(char, &'static str, Act)> {
 /// What else can be done with an app: to run it, to have it at hand, to be rid of it.
 pub fn with_app(st: &State, id: &str) -> [Vec<(char, &'static str, Act)>; 3] {
     let mut run = vec![];
-    if !id.starts_with("steam:") {
+    if !id.starts_with("steam:") && !st.app(id).is_some_and(|a| a.page) {
         run.push((g::SHIELD, tr("Run as administrator"), Act::Admin(id.into())));
     }
     run.extend(place(st, id));
@@ -116,7 +121,8 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         if let Some(s) = search::score(q, &a.name) {
             // Something already open or pinned is more likely to be meant.
             let known = st.tasks.iter().any(|t| t.id == a.id) as i32 * 25;
-            v.push(app_hit(st, &a.id, s + known));
+            // A manual or a web page comes after the programs, but before a search on the web.
+            v.push(app_hit(st, &a.id, (s + known - a.page as i32 * 60).max(41)));
         }
     }
     let commands: [(&'static str, char, Act); 13] = [
@@ -199,6 +205,18 @@ mod tests {
         assert_eq!(first("shut"), "Shut down");
         assert_eq!(first("how tall is the eiffel tower"), "how tall is the eiffel tower");
         assert!(results(&st, "  ").is_empty());
+    }
+    #[test]
+    fn a_page_next_to_a_program_is_found_after_it() {
+        let mut st = state();
+        let app = |id: &str, name: &str, page| smooth_platform::apps::App { id: id.into(), name: name.into(), page, ..Default::default() };
+        st.apps.extend([app(r"C:\S\ConfigurationPage.url", "Syncthing Configuration Page", true), app("syncthing", "Syncthing Tray", false)]);
+        for q in ["syncthing configuration", "syncing configuration", "configuration"] {
+            let first = &results(&st, q)[0];
+            assert_eq!((first.title.as_str(), first.kind), ("Syncthing Configuration Page", "Web"), "{q}");
+            assert!(first.more.iter().any(|m| matches!(&m.2, Act::StartPin(_, true))) && !first.more.iter().any(|m| matches!(m.2, Act::Admin(_))));
+        }
+        assert_eq!(results(&st, "syncthing")[0].title, "Syncthing Tray");
     }
     #[test]
     fn pinning_from_the_results_can_be_taken_back() {

@@ -20,6 +20,8 @@ use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct App {
+    /// A manual or a web link next to a program: it can be searched for, but is not listed among the apps.
+    pub page: bool,
     /// The name Windows knows it by, valid under `shell:AppsFolder`; a `steam:` link for games.
     pub id: String,
     pub name: String,
@@ -57,6 +59,13 @@ fn own_targets(v: Vec<(App, bool)>) -> Vec<App> {
         .collect()
 }
 
+/// Manuals and web links next to programs, which only get in the way in a list.
+fn is_page(id: &str, target: &str) -> bool {
+    let (id, t) = (id.to_lowercase(), target.to_lowercase());
+    // Not every such entry says what it leads to, but then its name does.
+    id.starts_with("http") || t.starts_with("http") || [".url", ".chm", ".txt", ".pdf", ".html", ".htm", ".rtf"].iter().any(|e| t.ends_with(e) || id.ends_with(e))
+}
+
 /// Everything in the Start menu's app list.
 pub fn installed() -> Vec<App> {
     let read = || -> Result<Vec<(App, bool)>> {
@@ -86,14 +95,12 @@ pub fn installed() -> Vec<App> {
         }
     };
     let mut v = own_targets(read().unwrap_or_default());
-    // Manuals and web links next to programs only get in the way.
-    v.retain(|a| {
-        let t = a.target.to_lowercase();
-        !(t.starts_with("http") || a.id.starts_with("http") || [".url", ".chm", ".txt", ".pdf", ".html", ".htm", ".rtf"].iter().any(|e| t.ends_with(e)))
-    });
+    for a in &mut v {
+        a.page = is_page(&a.id, &a.target);
+    }
     let entries = Entries::new(entries());
     let windows = std::env::var("SystemRoot").unwrap_or_default().to_lowercase() + "\\";
-    for a in v.iter_mut().filter(|a| !a.id.contains('!')) {
+    for a in v.iter_mut().filter(|a| !a.page && !a.id.contains('!')) {
         // What only starts a part of Windows can still have been installed.
         let own = a.target.get(1..3) == Some(":\\") && !a.target.to_lowercase().starts_with(&windows);
         a.remove = match (a.id.strip_prefix(STEAM), entries.find(&a.name, if own { &a.target } else { "" })) {
@@ -350,7 +357,7 @@ fn steam_icon(app: &str, px: i32) -> Option<Pixels> {
 }
 
 pub fn launch(id: &str, admin: bool) -> bool {
-    if id.starts_with("steam:") {
+    if ["steam:", "http://", "https://"].iter().any(|p| id.starts_with(p)) {
         return crate::util::open(id);
     }
     let direct = id.contains(":\\");
@@ -558,6 +565,18 @@ pub fn watch(post: Post<()>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pages_are_told_from_programs() {
+        assert!(is_page(r"C:\S\ConfigurationPage.url", "") && is_page("x", "https://a.b/c") && is_page("x", r"C:\A\Manual.PDF"));
+        assert!(!is_page(r"C:\S\syncthing.exe", r"C:\S\syncthing.exe") && !is_page("Notes_x!App", ""));
+    }
+    /// What this computer has, to look at: `cargo test -p smooth-platform list_pages -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn list_pages() {
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() };
+        installed().iter().filter(|a| a.page).for_each(|a| println!("{} | {} | {}", a.name, a.id, a.target));
+    }
     #[test]
     fn a_shortcut_with_arguments_does_not_own_the_program() {
         let a = |n: &str, t: &str| App { id: n.into(), name: n.into(), target: t.into(), ..Default::default() };
