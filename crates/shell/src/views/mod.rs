@@ -247,10 +247,11 @@ pub fn radius(st: &State, what: &What, (w, h): (f32, f32)) -> f32 {
 }
 
 /// How strong the shadow of the glass is, as a part of what is set. The islands are always there, so theirs is only half as
-/// dark.
+/// dark. A tip is so small that the whole shadow would be a black blot around it.
 pub fn shade(w: &What) -> f32 {
     match w {
         What::Island(_) => 0.5,
+        What::Tip(_) => 0.3,
         _ => 1.0,
     }
 }
