@@ -41,17 +41,30 @@ pub enum Backdrop {
 pub struct GlassStyle {
     pub backdrop: Backdrop,
     /// None at all, if nobody wants one.
-    shadow: Option<CompositionNineGridBrush>,
+    shadow: Option<Cast>,
+    /// For what is as small as a line of text.
+    small: Option<Cast>,
     shadow_reach: f32,
-    /// How far it falls, and which way.
-    shadow_drop: (f32, f32),
 }
+
+/// A shadow, in physical pixels.
+struct Cast {
+    brush: CompositionNineGridBrush,
+    reach: f32,
+    /// How far it falls, and which way.
+    drop: (f32, f32),
+}
+
+/// How far a shadow reaches, the corner it is made for and how far it falls. Glass has to be at least twice as high as the
+/// corner, or Windows squeezes the shadow.
+const LARGE: (f32, f32, f32) = (34.0, 22.0, 6.0);
+const SMALL: (f32, f32, f32) = (10.0, 11.0, 1.0);
 
 impl GlassStyle {
     /// `round`: 1 for a shadow of round corners, 0 for one of square ones. `way`: where it falls, `(0, 1)` is down.
     pub fn new(gfx: &Rc<Gfx>, backdrop: Backdrop, scale: f32, (strength, round): (f32, f32), way: (f32, f32)) -> Result<GlassStyle> {
-        let (reach, corner) = ((34.0 * scale).round(), (22.0 * scale * round).round());
-        let make = || -> Result<CompositionNineGridBrush> {
+        let make = |(reach, corner, drop): (f32, f32, f32)| -> Result<Cast> {
+            let (reach, corner, drop) = ((reach * scale).round(), (corner * scale * round).round(), (drop * scale).round());
             let inset = reach + corner;
             let n = (inset * 2.0) as u32 + 2;
             let px = shadow_pixels(n, reach, corner, strength);
@@ -61,11 +74,10 @@ impl GlassStyle {
             let nine = gfx.compositor.CreateNineGridBrush()?;
             nine.SetInsets(inset)?;
             nine.SetSource(layer.brush())?;
-            Ok(nine)
+            Ok(Cast { brush: nine, reach, drop: (way.0 * drop, way.1 * drop) })
         };
-        let shadow = if strength > 0.0 { Some(make()?) } else { None };
-        let drop = (reach * 0.18).round();
-        Ok(GlassStyle { backdrop, shadow, shadow_reach: reach, shadow_drop: (way.0 * drop, way.1 * drop) })
+        let (shadow, small) = if strength > 0.0 { (Some(make(LARGE)?), Some(make(SMALL)?)) } else { (None, None) };
+        Ok(GlassStyle { backdrop, shadow, small, shadow_reach: (LARGE.0 * scale).round() })
     }
 }
 
@@ -116,6 +128,8 @@ pub struct Glass {
     pressed: Cell<bool>,
     bare: Cell<bool>,
     lifted: Cell<(f32, f32)>,
+    /// It is so small that the usual shadow would be larger than itself.
+    small: Cell<bool>,
     fade_until: Cell<Option<Instant>>,
     /// Blurs what other glass of the same window shows underneath.
     frost: RefCell<Option<SpriteVisual>>,
@@ -196,6 +210,7 @@ impl Glass {
             pressed: Cell::new(false),
             bare: Cell::new(false),
             lifted: Cell::new((0.0, 0.0)),
+            small: Cell::new(false),
             fade_until: Cell::new(None),
             frost: RefCell::new(None),
         })
@@ -210,6 +225,10 @@ impl Glass {
         self.backdrop.Parent()?.Children()?.InsertAbove(&v, &self.backdrop)?;
         self.frost.replace(Some(v));
         Ok(())
+    }
+    /// For glass as small as a line of text: a shadow of that size. Call it before `style`.
+    pub fn small(&self) {
+        self.small.set(true);
     }
     /// A formula in which `g` is the shape.
     fn expr(&self, e: &HSTRING) -> Result<ExpressionAnimation> {
@@ -273,9 +292,9 @@ impl Glass {
         line.SetStrokeBrush(&rim)?;
         line.SetStrokeThickness(if p.edge.is_some() { 2.0 } else { 1.0 })?;
 
-        let Some(shadow) = &s.shadow else { return self.shadow.SetBrush(None::<&CompositionBrush>) };
-        self.shadow.SetBrush(shadow)?;
-        let (r, (dx, dy)) = (s.shadow_reach, s.shadow_drop);
+        let Some(shadow) = (if self.small.get() { &s.small } else { &s.shadow }) else { return self.shadow.SetBrush(None::<&CompositionBrush>) };
+        self.shadow.SetBrush(&shadow.brush)?;
+        let (r, (dx, dy)) = (shadow.reach, shadow.drop);
         self.shadow.StartAnimation(h!("Offset"), &expr(&HSTRING::from(format!("Vector3(g.px - g.w * g.ax - {}, g.py - g.h * g.ay - {}, 0)", r - dx, r - dy)))?)?;
         self.shadow.StartAnimation(h!("Size"), &expr(&HSTRING::from(format!("Vector2(g.w + {}, g.h + {})", r * 2.0, r * 2.0)))?)
     }

@@ -780,11 +780,11 @@ fn agent(title: &str, phase: Phase) -> Agent {
     Agent { id: title.into(), title: title.into(), project: "Notes".into(), run: String::new(), phase, by: Maker::T3, within: vec![] }
 }
 
-fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32, shade: f32) {
-    let shadow = shade * (if st.pal.edge.is_some() { 0.0 } else { st.cfg.look.shadows / 100.0 }) * if st.pal.dark { 0.018 } else { 0.007 };
+fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32, w: &What) {
+    let shadow = views::shade(w) * (if st.pal.edge.is_some() { 0.0 } else { st.cfg.look.shadows / 100.0 }) * if st.pal.dark { 0.018 } else { 0.007 };
     for i in (1..=14).rev().filter(|_| shadow > 0.0) {
-        let g = i as f32 * 1.6;
-        p.fill(rect(r.x - g, r.y - g + 5.0, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, Color::BLACK.alpha(shadow));
+        let (g, drop) = if matches!(w, What::Tip(_)) { (i as f32 * 0.5, 1.0) } else { (i as f32 * 1.6, 5.0) };
+        p.fill(rect(r.x - g, r.y - g + drop, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, Color::BLACK.alpha(shadow));
     }
     p.fill_gradient(r, radius, &[(0.0, st.pal.tint.0), (1.0, st.pal.tint.1)], false);
     p.stroke(r, radius, if st.pal.edge.is_some() { 2.0 } else { 1.0 }, st.pal.rim.0);
@@ -910,19 +910,19 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], open: Option<&What>, screen: 
                 for (i, r) in &all {
                     let (r, what) = (r.offset(cut.0 + sunk.0, cut.1 + sunk.1), What::Island(*i));
                     if !whole || edge.turn((r.w, r.h)).1 > views::bar::PILL_H {
-                        glass(p, st, r, views::radius(st, &what, (r.w, r.h)), views::shade(&what));
+                        glass(p, st, r, views::radius(st, &what, (r.w, r.h)), &what);
                     }
                     view(p, st, ctx, &what, r, 0.0);
                 }
                 if let Some((r, what)) = &beside {
                     let r = r.offset(cut.0, cut.1);
-                    glass(p, st, r, views::radius(st, what, (r.w, r.h)), views::shade(what));
+                    glass(p, st, r, views::radius(st, what, (r.w, r.h)), what);
                     view(p, st, ctx, what, r, scroll);
                 }
             }
             Some(x) => {
                 let r = rect(40.0, 40.0, w - 80.0, h - 80.0);
-                glass(p, st, r, views::radius(st, x, (r.w, r.h)), views::shade(x));
+                glass(p, st, r, views::radius(st, x, (r.w, r.h)), x);
                 view(p, st, ctx, x, r, scroll);
                 if let Some(f) = st.start_folder().filter(|_| *x == What::Start) {
                     let sheet = What::StartFolder(f.id);
@@ -930,7 +930,7 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], open: Option<&What>, screen: 
                     let folder = r.center(w, h);
                     let radius = views::radius(st, &sheet, (w, h));
                     p.fill(folder, radius, st.pal.tint.0.alpha(1.0));
-                    glass(p, st, folder, radius, views::shade(&sheet));
+                    glass(p, st, folder, radius, &sheet);
                     view(p, st, ctx, &sheet, folder, scroll);
                 }
             }
